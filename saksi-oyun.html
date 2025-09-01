@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>Saksı Fırlat Oyunu</title>
+  <style>
+    :root{
+      --fg:#0f172a; --muted:#475569; --accent:#10b981; --danger:#ef4444; --ink:#111827;
+    }
+    html,body{height:100%;margin:0}
+    body{
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial;
+      background: radial-gradient(1200px 800px at 70% -10%, #e0f2fe 0%, #f1f5f9 60%),
+                  linear-gradient(180deg,#fff,#f8fafc 60%, #eef2ff);
+      color:var(--fg); display:grid; place-items:center;
+    }
+    .wrap{
+      width:min(96vw,900px);
+    }
+    header{
+      display:flex; align-items:center; justify-content:space-between;
+      gap:12px; margin:10px 0 8px 0;
+    }
+    .hud{
+      display:flex; gap:16px; align-items:center; font-weight:600;
+    }
+    .pill{padding:6px 10px; border-radius:999px; background:#fff; box-shadow:0 1px 3px rgba(15,23,42,.1)}
+    .btn{
+      border:0; padding:8px 14px; border-radius:10px; font-weight:700; cursor:pointer;
+      background:var(--accent); color:white; box-shadow:0 6px 16px rgba(16,185,129,.35);
+    }
+    .btn:active{transform:translateY(1px)}
+    canvas{
+      width:100%; aspect-ratio:16/9; background: linear-gradient(180deg,#e2e8f0,#cbd5e1 72%, #94a3b8);
+      border-radius:14px; box-shadow:0 12px 40px rgba(2,6,23,.15), inset 0 0 0 1px rgba(15,23,42,.05);
+      touch-action: manipulation; user-select:none;
+    }
+    footer{margin:8px 2px;color:var(--muted); font-size:.95rem}
+    .overlay{
+      position: absolute; inset:0; display:none; place-items:center; 
+      background:rgba(15,23,42,.38); border-radius:14px;
+    }
+    .card{
+      background:#fff; border-radius:16px; padding:22px 20px; width:min(92%,460px);
+      box-shadow:0 14px 50px rgba(2,6,23,.35);
+      text-align:center;
+    }
+    .card h2{margin:0 0 8px 0}
+    .hearts{letter-spacing:4px; font-size:1.15rem}
+    .kbd{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background:#eef2ff; border-radius:6px; padding:2px 6px}
+    .row{display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:10px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="hud">
+        <div id="score" class="pill">Skor: 0</div>
+        <div id="lives" class="pill">Hak: ❤️❤️❤️</div>
+      </div>
+      <button id="restart" class="btn">Yeniden Başlat</button>
+    </header>
+    <div style="position:relative">
+      <canvas id="game" width="1280" height="720" aria-label="Saksı fırlat oyunu"></canvas>
+      <div id="overlay" class="overlay">
+        <div class="card">
+          <h2 id="title">Oyun Bitti</h2>
+          <p id="summary" style="margin:.4rem 0 1rem 0">Skorun: 0</p>
+          <div class="row">
+            <button id="playAgain" class="btn">Tekrar Oyna</button>
+          </div>
+          <p style="color:#6b7280; margin-top:12px">
+            İpucu: Ekrana <span class="kbd">tıkla/dokun</span> veya <span class="kbd">Space</span> — saksı hedefe otomatik nişan alır.
+          </p>
+        </div>
+      </div>
+    </div>
+    <footer>
+      Kurallar: 3 hakkın var. Iskalarsan 1 hak gider. Hedefi vurunca hız ve seviye artar. <span class="kbd">R</span> ile sıfırla.
+    </footer>
+  </div>
+
+  <script>
+    // Canvas & sizing
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const overlay = document.getElementById('overlay');
+    const playAgain = document.getElementById('playAgain');
+    const restartBtn = document.getElementById('restart');
+    const titleEl = document.getElementById('title');
+    const summaryEl = document.getElementById('summary');
+
+    // Audio (simple beeps)
+    let audioCtx = null;
+    function beep(freq=880, dur=0.07, type='sine', vol=0.2){
+      try{
+        if(!audioCtx) return;
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.frequency.value = freq; o.type = type;
+        g.gain.value = vol;
+        o.connect(g).connect(audioCtx.destination);
+        o.start();
+        setTimeout(()=>o.stop(), dur*1000);
+      } catch(e){}
+    }
+
+    const W = canvas.width, H = canvas.height;
+
+    // Game state
+    const state = {
+      running: true,
+      score: 0,
+      lives: 3,
+      level: 1,
+      time: 0,
+      pot: null,
+      target: null,
+      particles: [],
+      lastFireTime: -Infinity,
+      fireCooldown: 0.12 // seconds
+    };
+
+    function resetGame(){
+      state.running = true;
+      state.score = 0;
+      state.lives = 3;
+      state.level = 1;
+      state.time = 0;
+      state.particles = [];
+      state.pot = null;
+      spawnTarget(true);
+      updateHUD();
+      overlay.style.display = 'none';
+    }
+
+    function gameOver(){
+      state.running = false;
+      titleEl.textContent = "Oyun Bitti";
+      summaryEl.textContent = `Skorun: ${state.score}`;
+      overlay.style.display = 'grid';
+    }
+
+    function updateHUD(){
+      scoreEl.textContent = `Skor: ${state.score}`;
+      const hearts = "❤️".repeat(state.lives) + "🖤".repeat(3-state.lives);
+      livesEl.textContent = `Hak: ${hearts}`;
+    }
+
+    // Entities
+    const shooter = {
+      x: W/2, y: H-56, w: 58, h: 44
+    };
+
+    function spawnTarget(initial=false){
+      const radius = 32;
+      // Position at random Y (upper-mid zone), move L<->R
+      const y = Math.random()* (H*0.45 - 120) + 120;
+      const dir = Math.random()<0.5 ? 1 : -1;
+      const speed = 140 + (state.level-1)*16 + Math.random()*30;
+      const x = dir>0 ? -radius-10 : W+radius+10;
+      state.target = {x, y, r: radius, vx: speed*dir};
+      if(initial){
+        // ensure it is on screen quickly
+        state.target.x = dir>0 ? 0 - radius : W + radius;
+      }
+    }
+
+    function drawShooter(){
+      const {x,y,w,h} = shooter;
+      // flower pot body
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = '#b45309'; // terracotta
+      ctx.strokeStyle = '#7c2d12';
+      ctx.lineWidth = 2;
+
+      // Pot shape
+      ctx.beginPath();
+      ctx.moveTo(-w*0.55, -h*0.9);
+      ctx.lineTo(w*0.55, -h*0.9);
+      ctx.lineTo(w*0.40, 0);
+      ctx.lineTo(-w*0.40, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Rim
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath();
+      ctx.roundRect(-w*0.65, -h*0.9-10, w*1.30, 14, 6);
+      ctx.fill();
+      // subtle shadow
+      ctx.globalAlpha = 0.2;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(-w*0.40, -2, w*0.80, 6);
+      ctx.restore();
+    }
+
+    function drawTarget(t){
+      // bullseye board
+      ctx.save();
+      ctx.translate(t.x, t.y);
+      const rings = [
+        ['#1f2937', t.r],
+        ['#f43f5e', t.r*0.78],
+        ['#f8fafc', t.r*0.56],
+        ['#ef4444', t.r*0.36],
+        ['#0f172a', t.r*0.18],
+      ];
+      rings.forEach(([c,r])=>{
+        ctx.beginPath();
+        ctx.fillStyle = c;
+        ctx.arc(0,0,r,0,Math.PI*2);
+        ctx.fill();
+      });
+      // holder stick
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, t.r);
+      ctx.lineTo(0, t.r+26);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPot(p){
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(Math.atan2(p.vy, p.vx)+Math.PI/2);
+      ctx.fillStyle = '#a16207';
+      ctx.strokeStyle = '#713f12';
+      ctx.lineWidth = 2;
+      const w=20, h=22;
+      ctx.beginPath();
+      ctx.moveTo(-w/2, -h/2);
+      ctx.lineTo(w/2, -h/2);
+      ctx.lineTo(w*0.38, h/2);
+      ctx.lineTo(-w*0.38, h/2);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    function spawnParticles(x,y, n=12){
+      for(let i=0;i<n;i++){
+        const a = Math.random()*Math.PI*2;
+        const s = 60+Math.random()*160;
+        state.particles.push({
+          x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s,
+          life: .5+Math.random()*.5, age:0,
+          col: Math.random()<.5 ? '#f59e0b' : '#10b981'
+        });
+      }
+    }
+
+    function updateParticles(dt){
+      state.particles = state.particles.filter(pa => pa.age < pa.life);
+      state.particles.forEach(pa=>{
+        pa.age += dt;
+        pa.x += pa.vx*dt;
+        pa.y += pa.vy*dt;
+        // gravity
+        pa.vy += 400*dt*0.6;
+      });
+    }
+
+    function drawParticles(){
+      state.particles.forEach(pa=>{
+        const alpha = 1 - (pa.age/pa.life);
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.fillStyle = pa.col;
+        ctx.beginPath();
+        ctx.arc(pa.x, pa.y, 3+Math.random()*2, 0, Math.PI*2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      });
+    }
+
+    function fireIfPossible(){
+      if(!state.running) return;
+      const now = state.time;
+      if(now - state.lastFireTime < state.fireCooldown) return;
+      if(state.pot) return; // tek mermi
+      state.lastFireTime = now;
+
+      // audio unlock on first interaction
+      if(!audioCtx){ try{ audioCtx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+
+      // aim at current target center
+      const tx = state.target.x, ty = state.target.y;
+      const sx = shooter.x, sy = shooter.y - 36;
+      const dx = tx - sx, dy = ty - sy;
+      const len = Math.hypot(dx,dy) || 1;
+      const speed = 560; // px/s
+      const vx = (dx/len)*speed;
+      const vy = (dy/len)*speed;
+      state.pot = {x:sx, y:sy, vx, vy, r:12, active:true, hit:false};
+      beep(740, .05, 'square', .12);
+    }
+
+    function update(dt){
+      if(!state.running) return;
+
+      // move target
+      const t = state.target;
+      t.x += t.vx*dt;
+      // bounce at borders
+      if(t.x < t.r){ t.x = t.r; t.vx = Math.abs(t.vx); }
+      if(t.x > W - t.r){ t.x = W - t.r; t.vx = -Math.abs(t.vx); }
+
+      // move pot
+      const p = state.pot;
+      if(p){
+        p.x += p.vx*dt;
+        p.y += p.vy*dt;
+
+        // slight gravity arc
+        p.vy += 380*dt*0.55;
+
+        // collision
+        const d = Math.hypot(p.x - t.x, p.y - t.y);
+        if(d < (p.r + t.r)){
+          // hit
+          state.score += 1;
+          if(state.score % 3 === 0) state.level += 1;
+          spawnParticles(t.x, t.y, 18);
+          beep(980,.08,'sawtooth',.18);
+          // new target with a tiny speed-up
+          spawnTarget();
+          state.pot = null;
+          updateHUD();
+        } else {
+          // miss/out
+          if(p.x < -40 || p.x > W+40 || p.y < -40 || p.y > H+40){
+            state.pot = null;
+            state.lives -= 1;
+            beep(220,.12,'triangle',.17);
+            updateHUD();
+            if(state.lives<=0){ gameOver(); }
+          }
+        }
+      }
+
+      updateParticles(dt);
+    }
+
+    function draw(){
+      // sky & ground already from CSS background; add ground line
+      ctx.save();
+      // horizon
+      ctx.fillStyle = 'rgba(15,23,42,.07)';
+      ctx.fillRect(0, H*0.76, W, 6);
+      ctx.restore();
+
+      // subtle parallax clouds
+      const t = state.time;
+      ctx.save();
+      ctx.globalAlpha = .12;
+      drawCloud( (t*20)%W - 100, 120, 50);
+      drawCloud( ((t*12)+300)%W - 100, 180, 70);
+      drawCloud( ((t*16)+800)%W - 100, 90, 40);
+      ctx.globalAlpha = 1;
+      ctx.restore();
+
+      drawParticles();
+      drawTarget(state.target);
+      drawShooter();
+      if(state.pot) drawPot(state.pot);
+    }
+
+    function drawCloud(x,y,r){
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(x,y,r,0,Math.PI*2);
+      ctx.arc(x+40,y+10,r*0.8,0,Math.PI*2);
+      ctx.arc(x-36,y+16,r*0.7,0,Math.PI*2);
+      ctx.arc(x+10,y+24,r*0.9,0,Math.PI*2);
+      ctx.fill();
+    }
+
+    // Main loop with delta time
+    let last = performance.now();
+    function loop(now){
+      const dt = Math.min(0.033, (now - last)/1000);
+      last = now;
+      state.time += dt;
+      ctx.clearRect(0,0,W,H);
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // Inputs
+    const fire = (e)=>{ e && e.preventDefault(); fireIfPossible(); };
+    canvas.addEventListener('pointerdown', fire, {passive:false});
+    window.addEventListener('keydown', (e)=>{
+      if(e.code === 'Space'){ e.preventDefault(); fireIfPossible(); }
+      if(e.key.toLowerCase()==='r'){ resetGame(); }
+    });
+    restartBtn.addEventListener('click', resetGame);
+    playAgain.addEventListener('click', resetGame);
+
+    // Start
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
